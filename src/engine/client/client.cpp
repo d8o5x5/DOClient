@@ -2990,6 +2990,11 @@ void CClient::Update()
 			// Disconnect when demo playback stopped, either due to playback error
 			// or because the end of the demo was reached when rendering it.
 			DisconnectWithReason(m_DemoPlayer.ErrorMessage());
+			if(m_DemoRenderAutoQuit)
+			{
+				m_DemoRenderAutoQuit = false;
+				m_pConsole->ExecuteLine("quit", -1, false);
+			}
 			if(m_DemoPlayer.ErrorMessage()[0] != '\0')
 			{
 				SWarning Warning(Localize("Error playing demo"), m_DemoPlayer.ErrorMessage());
@@ -3959,6 +3964,19 @@ void CClient::Con_StartVideo(IConsole::IResult *pResult, void *pUserData)
 	}
 }
 
+void CClient::Con_DemoRenderVideo(IConsole::IResult *pResult, void *pUserData)
+{
+	CClient *pSelf = static_cast<CClient *>(pUserData);
+	const char *pVideoName = pResult->NumArguments() > 1 ? pResult->GetString(1) : "video";
+	const char *pError = pSelf->DemoPlayer_Render(pResult->GetString(0), IStorage::TYPE_ALL_OR_ABSOLUTE, pVideoName, DEMO_SPEED_INDEX_DEFAULT, false);
+	if(pError)
+	{
+		log_error("videorecorder", "demo_render_video failed: %s", pError);
+		return;
+	}
+	pSelf->m_DemoRenderAutoQuit = true;
+}
+
 void CClient::StartVideo(const char *pFilename, bool WithTimestamp)
 {
 	if(State() != IClient::STATE_DEMOPLAYBACK)
@@ -4822,6 +4840,7 @@ void CClient::RegisterCommands()
 
 #if defined(CONF_VIDEORECORDER)
 	m_pConsole->Register("start_video", "?r[file]", CFGFLAG_CLIENT, Con_StartVideo, this, "Start recording a video");
+	m_pConsole->Register("demo_render_video", "s[demo] ?r[video]", CFGFLAG_CLIENT, Con_DemoRenderVideo, this, "Render a demo to a video headlessly; quits when the demo ends");
 	m_pConsole->Register("stop_video", "", CFGFLAG_CLIENT, Con_StopVideo, this, "Stop recording a video");
 #endif
 
