@@ -14,13 +14,18 @@ Offset is kept in .tg_demo_offset at the repo root; the workflow commits
 it back so each update is processed once.
 """
 
+import base64
 import json
 import os
 import shlex
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -31,6 +36,10 @@ DDNET_BIN = os.environ.get("DDNET_BIN", os.path.join(ROOT, "build", "DDNet"))
 API = "https://api.telegram.org"
 RENDER_TIMEOUT_SEC = 25 * 60
 MAX_VIDEO_BYTES = 49_000_000
+GH_TOKEN = os.environ.get("GH_TOKEN", "")
+GH_REPO = os.environ.get("TG_DEMO_REPO", "d8o5x5/DOClient")
+MAPS_API = "https://api.github.com/repos/ddnet/ddnet-maps/git/trees/master?recursive=1"
+MAPS_RAW = "https://raw.githubusercontent.com/ddnet/ddnet-maps/master/"
 
 
 def api(method, payload=None, timeout=60):
@@ -93,14 +102,14 @@ def download_file(file_id, dst):
 
 
 def find_demo_document(msg):
+    # Any .demo file sent to the bot in a private chat is a render request
+    # (with or without a /demo caption); this avoids silent ignores.
     doc = msg.get("document") or {}
-    caption = (msg.get("caption") or "").strip()
-    if doc.get("file_name", "").lower().endswith(".demo") and caption.startswith("/demo"):
+    if doc.get("file_name", "").lower().endswith(".demo"):
         return doc
-    text = (msg.get("text") or "").strip()
     reply = msg.get("reply_to_message") or {}
     rdoc = reply.get("document") or {}
-    if text.startswith("/demo") and rdoc.get("file_name", "").lower().endswith(".demo"):
+    if rdoc.get("file_name", "").lower().endswith(".demo"):
         return rdoc
     return None
 
@@ -116,6 +125,67 @@ def ensure_data_link():
             pass
 
 
+def parse_demo_header(path):
+    # CDemoHeader layout (engine/demo.h): marker[7], version u8,
+    # netversion[64], mapname[64] @72, mapsize BE @136, mapcrc BE @140,
+    # type[8] @144, length BE @152.
+    with open(path, "rb") as f:
+        head = f.read(176)
+    if len(head) < 156:
+        return "", 0
+    map_name = head[72:136].split(b"\x00")[0].decode("utf-8", "ignore").strip()
+    length = struct.unpack(">I", head[152:156])[0]
+    return map_name, length
+
+
+def ensure_map(map_name, home):
+    if not map_name:
+        return
+    safe = os.path.basename(map_name)
+    dst_dir = os.path.join(home, ".local", "share", "ddnet", "maps")
+    os.makedirs(dst_dir, exist_ok=True)
+    dst = os.path.join(dst_dir, safe + ".map")
+    if os.path.exists(dst):
+        return
+    local = os.path.join(ROOT, "data", "maps", safe + ".map")
+    if os.path.exists(local):
+        shutil.copy2(local, dst)
+        print(f"map {safe}: copied from repo data/maps", flush=True)
+        return
+    print(f"map {safe}: downloading from ddnet-maps...", flush=True)
+    req = urllib.request.Request(MAPS_API, headers={"User-Agent": "tg-demo-bot", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        tree = json.load(resp)
+    target = safe + ".map"
+    found = None
+    for entry in tree.get("tree", []):
+        p = entry.get("path", "")
+        if p == target or p.endswith("/" + target):
+            found = p
+            break
+    if not found:
+        raise RuntimeError(f"map '{safe}' not found in ddnet-maps; send the .map file together with the demo")
+    url = MAPS_RAW + urllib.parse.quote(found)
+    with urllib.request.urlopen(url, timeout=300) as resp, open(dst, "wb") as f:
+        f.write(resp.read())
+    print(f"map {safe}: downloaded {found} ({os.path.getsize(dst)} bytes)", flush=True)
+
+
+def save_render_log(log_path):
+    try:
+        shutil.copy2(log_path, os.path.join(ROOT, "render_last.log"))
+    except OSError:
+        pass
+
+
+def log_tail(log_path, lines=15):
+    try:
+        with open(log_path, "r", errors="ignore") as f:
+            return "".join(f.readlines()[-lines:])
+    except OSError:
+        return ""
+
+
 def render_demo(demo_path, work):
     ensure_data_link()
     home = os.path.join(work, "home")
@@ -124,6 +194,10 @@ def render_demo(demo_path, work):
     env["HOME"] = home
     env["XDG_DATA_HOME"] = os.path.join(home, ".local", "share")
     env["SDL_AUDIODRIVER"] = "dummy"
+    map_name, demo_length = parse_demo_header(demo_path)
+    print(f"demo map: {map_name!r} length: {demo_length}s", flush=True)
+    ensure_map(map_name, home)
+    timeout_sec = max(300, min(1500, demo_length * 4 + 180)) if demo_length > 0 else 900
     log_path = os.path.join(work, "render.log")
     cmd_str = "+demo_render_video {} render_out".format(shlex.quote(os.path.abspath(demo_path)))
     cmd = [
@@ -138,21 +212,17 @@ def render_demo(demo_path, work):
     with open(log_path, "wb") as logf:
         proc = subprocess.Popen(cmd, env=env, stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            rc = proc.wait(timeout=RENDER_TIMEOUT_SEC)
+            rc = proc.wait(timeout=timeout_sec)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(os.getpgid(proc.pid), 9)
             except Exception:
                 proc.kill()
-            raise RuntimeError(f"render timed out after {RENDER_TIMEOUT_SEC // 60} min")
+            save_render_log(log_path)
+            raise RuntimeError(f"render timed out after {timeout_sec // 60} min\n{log_tail(log_path)[-800:]}")
+    save_render_log(log_path)
     if rc != 0:
-        tail = ""
-        try:
-            with open(log_path, "r", errors="ignore") as f:
-                tail = "".join(f.readlines()[-15:])
-        except OSError:
-            pass
-        raise RuntimeError(f"DDNet exited with code {rc}\n{tail[-800:]}")
+        raise RuntimeError(f"DDNet exited with code {rc}\n{log_tail(log_path)[-800:]}")
     candidates = []
     for base, _dirs, files in os.walk(home):
         for name in files:
@@ -160,13 +230,7 @@ def render_demo(demo_path, work):
                 path = os.path.join(base, name)
                 candidates.append((os.path.getmtime(path), path))
     if not candidates:
-        tail = ""
-        try:
-            with open(log_path, "r", errors="ignore") as f:
-                tail = "".join(f.readlines()[-15:])
-        except OSError:
-            pass
-        raise RuntimeError(f"no .mp4 produced (demo/map load failed?)\n{tail[-800:]}")
+        raise RuntimeError(f"no .mp4 produced (demo/map load failed?)\n{log_tail(log_path)[-800:]}")
     candidates.sort()
     return candidates[-1][1]
 
@@ -227,6 +291,19 @@ def main():
             offset = int((f.read() or "0").strip() or "0")
     except (OSError, ValueError):
         offset = 0
+    if GH_TOKEN:
+        try:
+            req = urllib.request.Request(
+                f"https://api.github.com/repos/{GH_REPO}/contents/.tg_demo_offset?ref=entity",
+                headers={"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github.raw", "User-Agent": "tg-demo-bot"},
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                remote_offset = int(resp.read().decode().strip() or "0")
+            if remote_offset > offset:
+                print(f"offset from remote: {remote_offset} (local {offset})", flush=True)
+                offset = remote_offset
+        except Exception as e:
+            print(f"remote offset fetch failed ({e}); using local {offset}", flush=True)
     print(f"polling updates from offset {offset}", flush=True)
     resp = api("getUpdates", {"offset": offset, "limit": 50, "timeout": 0, "allowed_updates": ["message"]}, timeout=70)
     updates = resp.get("result") or []

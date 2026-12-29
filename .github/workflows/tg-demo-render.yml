@@ -62,8 +62,18 @@ jobs:
       - name: Poll Telegram and render demos
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TG_DEMO_REPO: d8o5x5/DOClient
           DDNET_BIN: ${{ github.workspace }}/build/DDNet
         run: python3 scripts/tg_demo_bot.py
+
+      - name: Upload render log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-log
+          path: render_last.log
+          if-no-files-found: ignore
 
       - name: Commit offset back
         run: |

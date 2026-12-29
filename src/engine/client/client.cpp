@@ -3972,6 +3972,7 @@ void CClient::Con_DemoRenderVideo(IConsole::IResult *pResult, void *pUserData)
 	if(pError)
 	{
 		log_error("videorecorder", "demo_render_video failed: %s", pError);
+		pSelf->m_pConsole->ExecuteLine("quit", -1, false);
 		return;
 	}
 	pSelf->m_DemoRenderAutoQuit = true;
