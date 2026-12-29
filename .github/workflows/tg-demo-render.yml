@@ -48,13 +48,13 @@ jobs:
       - name: Build DDNet client
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=OFF
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=OFF -DVULKAN=OFF
           cmake --build build --target DDNet -j || cmake --build build -j
 
       - name: Ensure DDNet binary exists
         run: |
           if [ ! -x build/DDNet ]; then
-            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=OFF
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=OFF -DVULKAN=OFF
             cmake --build build --target DDNet -j || cmake --build build -j
           fi
           ls -la build/DDNet

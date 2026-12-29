@@ -123,6 +123,7 @@ def render_demo(demo_path, work):
     env = dict(os.environ)
     env["HOME"] = home
     env["XDG_DATA_HOME"] = os.path.join(home, ".local", "share")
+    env["SDL_AUDIODRIVER"] = "dummy"
     log_path = os.path.join(work, "render.log")
     cmd_str = "+demo_render_video {} render_out".format(shlex.quote(os.path.abspath(demo_path)))
     cmd = [
