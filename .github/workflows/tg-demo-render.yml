@@ -1,0 +1,76 @@
+name: TG Demo Render
+
+# Polls Telegram every 5 minutes. When someone sends /demo with a .demo
+# file attached, renders it to video on the GitHub runner (not on the
+# owner's PC) and sends the video back. Requires the TG_BOT_TOKEN secret.
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tg-demo-render
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            libavcodec-dev libavformat-dev libavutil-dev libfreetype6-dev \
+            libglew-dev libnotify-dev libpng-dev libsdl2-dev \
+            libsqlite3-dev libswresample-dev libswscale-dev libx264-dev \
+            ninja-build pkg-config xvfb ffmpeg libgl1-mesa-dri
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: ddnet-build-${{ runner.os }}-${{ hashFiles('src/**', 'CMakeLists.txt') }}
+          restore-keys: |
+            ddnet-build-${{ runner.os }}-
+
+      - name: Build DDNet client
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=OFF
+          cmake --build build --target DDNet -j || cmake --build build -j
+
+      - name: Ensure DDNet binary exists
+        run: |
+          if [ ! -x build/DDNet ]; then
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=OFF
+            cmake --build build --target DDNet -j || cmake --build build -j
+          fi
+          ls -la build/DDNet
+
+      - name: Poll Telegram and render demos
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          DDNET_BIN: ${{ github.workspace }}/build/DDNet
+        run: python3 scripts/tg_demo_bot.py
+
+      - name: Commit offset back
+        run: |
+          git config user.name "tg-demo-bot"
+          git config user.email "tg-demo-bot@users.noreply.github.com"
+          git add -f .tg_demo_offset
+          if ! git diff --cached --quiet; then
+            git commit -m "tg demo bot: update offset"
+            git push origin "HEAD:${{ github.ref_name }}"
+          fi
