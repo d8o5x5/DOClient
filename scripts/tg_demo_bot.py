@@ -308,7 +308,21 @@ def main():
         except Exception as e:
             print(f"remote offset fetch failed ({e}); using local {offset}", flush=True)
     print(f"polling updates from offset {offset}", flush=True)
-    resp = api("getUpdates", {"offset": offset, "limit": 50, "timeout": 0, "allowed_updates": ["message"]}, timeout=70)
+    # The local TG bridge polls the same bot every few seconds; Telegram
+    # answers 409 Conflict while another getUpdates is in flight.
+    # Retry with a pause longer than the bridge poll interval.
+    resp = None
+    last_exc = None
+    for attempt in range(6):
+        try:
+            resp = api("getUpdates", {"offset": offset, "limit": 50, "timeout": 0, "allowed_updates": ["message"]}, timeout=70)
+            break
+        except Exception as e:
+            last_exc = e
+            print(f"getUpdates attempt {attempt + 1} failed: {e}; retrying in 10s...", flush=True)
+            time.sleep(10)
+    if resp is None:
+        raise last_exc
     updates = resp.get("result") or []
     print(f"got {len(updates)} update(s)", flush=True)
     for upd in updates:
