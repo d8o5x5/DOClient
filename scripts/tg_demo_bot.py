@@ -194,6 +194,8 @@ def render_demo(demo_path, work):
     env["HOME"] = home
     env["XDG_DATA_HOME"] = os.path.join(home, ".local", "share")
     env["SDL_AUDIODRIVER"] = "dummy"
+    env["SDL_VIDEODRIVER"] = "x11"
+    env["LIBGL_ALWAYS_SOFTWARE"] = "1"
     map_name, demo_length = parse_demo_header(demo_path)
     print(f"demo map: {map_name!r} length: {demo_length}s", flush=True)
     ensure_map(map_name, home)
@@ -203,10 +205,22 @@ def render_demo(demo_path, work):
     # (CConsole::ParseArguments), so each command must be ONE element
     # containing its arguments, without a leading '+': passing
     # "+gfx_fullscreen", "0", ... makes every token an unknown command.
+    # Xvfb has no window manager: without one the SDL window never gets
+    # focus/expose events, which left the recorded frames black. Start
+    # openbox (if installed) inside the X session via a tiny wrapper.
+    wrapper = os.path.join(work, "run_ddnet.sh")
+    with open(wrapper, "w") as f:
+        f.write("#!/bin/sh\n")
+        f.write("command -v openbox >/dev/null 2>&1 && openbox >/dev/null 2>&1 &\n")
+        f.write("exec {} \"$@\"\n".format(shlex.quote(os.path.abspath(DDNET_BIN))))
+    os.chmod(wrapper, 0o755)
     cmd = [
         "xvfb-run", "-a", "-s", "-screen 0 1280x720x24",
-        os.path.abspath(DDNET_BIN),
+        wrapper,
         "gfx_fullscreen 0",
+        "gfx_screen_width 1280",
+        "gfx_screen_height 720",
+        "cl_refresh_rate_inactive 0",
         "cl_video_recorder_fps 30",
         "cl_video_crf 23",
         "demo_render_video {} render_out".format(shlex.quote(os.path.abspath(demo_path))),
@@ -248,6 +262,27 @@ def shrink_video(src, work):
     return dst
 
 
+def print_video_stats(video):
+    # Diagnostics for black-frame renders: keep the mp4 as a workflow
+    # artifact and log stream info + blackdetect/signalstats results.
+    try:
+        shutil.copy2(video, os.path.join(ROOT, "render_out.mp4"))
+    except OSError:
+        pass
+    for cmd in (
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height,r_frame_rate,duration", "-of", "default=noprint_wrappers=1", video],
+        ["ffmpeg", "-i", video, "-vf", "blackdetect=d=0.1:pix_th=0.10", "-an", "-f", "null", "-"],
+        ["ffmpeg", "-i", video, "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG", "-frames:v", "5", "-an", "-f", "null", "-"],
+    ):
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            out = (p.stdout or "") + (p.stderr or "")
+            keep = [ln for ln in out.splitlines() if any(k in ln for k in ("codec_name", "width=", "height=", "frame=", "black_", "YAVG", "Duration", "Stream"))]
+            print(f"video stat cmd {cmd[0]}:\n" + "\n".join(keep[-15:]), flush=True)
+        except Exception as e:
+            print(f"video stat {cmd[0]} failed: {e}", flush=True)
+
+
 def process_update(update):
     msg = update.get("message") or {}
     chat = msg.get("chat") or {}
@@ -265,6 +300,7 @@ def process_update(update):
             print(f"downloaded demo: {os.path.getsize(demo_path)} bytes", flush=True)
             video = render_demo(demo_path, work)
             print(f"rendered: {video} ({os.path.getsize(video)} bytes)", flush=True)
+            print_video_stats(video)
             if os.path.getsize(video) > MAX_VIDEO_BYTES:
                 video = shrink_video(video, work)
                 print(f"shrunk: {os.path.getsize(video)} bytes", flush=True)
