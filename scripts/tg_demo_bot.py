@@ -199,14 +199,17 @@ def render_demo(demo_path, work):
     ensure_map(map_name, home)
     timeout_sec = max(300, min(1500, demo_length * 4 + 180)) if demo_length > 0 else 900
     log_path = os.path.join(work, "render.log")
-    cmd_str = "+demo_render_video {} render_out".format(shlex.quote(os.path.abspath(demo_path)))
+    # DDNet executes every argv element as a separate console line
+    # (CConsole::ParseArguments), so each command must be ONE element
+    # containing its arguments, without a leading '+': passing
+    # "+gfx_fullscreen", "0", ... makes every token an unknown command.
     cmd = [
         "xvfb-run", "-a", "-s", "-screen 0 1280x720x24",
         os.path.abspath(DDNET_BIN),
-        "+gfx_fullscreen", "0",
-        "+cl_video_recorder_fps", "30",
-        "+cl_video_crf", "23",
-        cmd_str,
+        "gfx_fullscreen 0",
+        "cl_video_recorder_fps 30",
+        "cl_video_crf 23",
+        "demo_render_video {} render_out".format(shlex.quote(os.path.abspath(demo_path))),
     ]
     print("render cmd:", " ".join(cmd[:-1]), "<demo_render_video ...>", flush=True)
     with open(log_path, "wb") as logf:
@@ -314,7 +317,16 @@ def main():
             process_update(upd)
         except Exception as e:
             print(f"update {uid} error: {e}", flush=True)
-        offset = max(offset, uid + 1)
+        # Only advance past demo requests we own. The local TG bridge
+        # (same bot token) is the primary poller for regular chat
+        # messages; confirming those here would delete them for the
+        # bridge before it can deliver them to OpenCode.
+        msg = upd.get("message") or {}
+        is_demo = (msg.get("chat") or {}).get("type") == "private" and find_demo_document(msg) is not None
+        if is_demo:
+            offset = max(offset, uid + 1)
+        else:
+            print(f"update {uid}: not a demo request, leaving it for the TG bridge", flush=True)
     with open(OFFSET_FILE, "w") as f:
         f.write(str(offset) + "\n")
     return 0

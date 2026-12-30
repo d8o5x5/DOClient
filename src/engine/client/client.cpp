@@ -3496,6 +3496,20 @@ void CClient::Run()
 			m_aCmdPlayDemo[0] = 0;
 		}
 
+#if defined(CONF_VIDEORECORDER)
+		// handle pending demo render (TG demo bot, started after client init)
+		if(m_aCmdRenderDemo[0])
+		{
+			const char *pError = DemoPlayer_Render(m_aCmdRenderDemo, IStorage::TYPE_ALL_OR_ABSOLUTE, m_aCmdRenderVideo, DEMO_SPEED_INDEX_DEFAULT, false);
+			if(pError)
+			{
+				log_error("videorecorder", "demo_render_video failed: %s", pError);
+				m_pConsole->ExecuteLine("quit", -1, false);
+			}
+			m_aCmdRenderDemo[0] = 0;
+		}
+#endif
+
 		// handle pending map edits
 		if(m_aCmdEditMap[0])
 		{
@@ -3968,14 +3982,13 @@ void CClient::Con_DemoRenderVideo(IConsole::IResult *pResult, void *pUserData)
 {
 	CClient *pSelf = static_cast<CClient *>(pUserData);
 	const char *pVideoName = pResult->NumArguments() > 1 ? pResult->GetString(1) : "video";
-	const char *pError = pSelf->DemoPlayer_Render(pResult->GetString(0), IStorage::TYPE_ALL_OR_ABSOLUTE, pVideoName, DEMO_SPEED_INDEX_DEFAULT, false);
-	if(pError)
-	{
-		log_error("videorecorder", "demo_render_video failed: %s", pError);
-		pSelf->m_pConsole->ExecuteLine("quit", -1, false);
-		return;
-	}
+	// Do not render here: when invoked from the command line this runs
+	// during ParseArguments, before SDL/graphics/gameclient init.
+	// Queue the request; the main loop starts it (like pending demo play).
+	str_copy(pSelf->m_aCmdRenderDemo, pResult->GetString(0), sizeof(pSelf->m_aCmdRenderDemo));
+	str_copy(pSelf->m_aCmdRenderVideo, pVideoName, sizeof(pSelf->m_aCmdRenderVideo));
 	pSelf->m_DemoRenderAutoQuit = true;
+	log_info("videorecorder", "demo_render_video queued: '%s' -> '%s'", pSelf->m_aCmdRenderDemo, pSelf->m_aCmdRenderVideo);
 }
 
 void CClient::StartVideo(const char *pFilename, bool WithTimestamp)

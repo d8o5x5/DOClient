@@ -145,6 +145,8 @@ class CClient : public IClient, public CDemoPlayer::IListener
 
 	char m_aCmdConnect[256] = "";
 	char m_aCmdPlayDemo[IO_MAX_PATH_LENGTH] = "";
+	char m_aCmdRenderDemo[IO_MAX_PATH_LENGTH] = ""; // pending demo_render_video, started in the main loop after client init
+	char m_aCmdRenderVideo[64] = "video";
 	bool m_DemoRenderAutoQuit = false; // quit when a demo_render_video render ends
 	char m_aCmdEditMap[IO_MAX_PATH_LENGTH] = "";
 
